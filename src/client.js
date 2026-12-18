@@ -118,7 +118,7 @@ window.__ModuleLoader__.load({
       .dso-sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
       @media(prefers-reduced-motion:reduce){.dso-label *,.dso-chevron,.dso-gap,.dso-gap-line,.dso-action,.dso-small,.dso-menu button{animation:none!important;transition:none!important}}
     `;
-    // Version-specific rc.1 entry decorator. Never re-declare native children or patch a service.
+    // Version-specific settings shell decorator. Never re-declare native children or patch a service.
     // Retain the original registration so the renderer supplies its authorized props.
     function mapChildren(node, replace) {
       if (Array.isArray(node)) return React.Children.map(node, child => mapChildren(child, replace));
@@ -494,26 +494,28 @@ window.__ModuleLoader__.load({
           function getPanel(OriginalPanel) {
             if (panels.has(OriginalPanel)) return panels.get(OriginalPanel);
             function AdaptedPanel(props) {
-              const portal = OriginalPanel(props);
+              const tree = OriginalPanel(props);
+              // rc.1/rc.2 panels returned the portal themselves; rc.3 portals the
+              // panel from the shell root and the panel returns a plain element.
+              // Support both shapes: adapt inside whichever element tree we get.
+              const portal = tree?.containerInfo && tree.children ? tree : null;
               let matched = false;
-              const hasPortal = Boolean(portal?.containerInfo && portal.children);
-              const children = hasPortal ? mapChildren(portal.children, node => {
-                if (node.type !== 'nav') return node;
-                const list = node.props.children;
-                if (!React.isValidElement(list)) return node;
-                const nativeButtons = matchNavigationButtons(React, list.props.children, props.rows);
+              const children = mapChildren(portal ? portal.children : tree, node => {
+                // Identify the row list by the buttons it owns, never by tag or
+                // position: rc.3 nests it one level deeper (`nav > div.navList`).
+                const nativeButtons = Array.isArray(node.props.children)
+                  ? matchNavigationButtons(React, node.props.children, props.rows) : null;
                 if (!nativeButtons) return node;
-
                 matched = true;
-                return React.cloneElement(node, {}, h(Navigation, { rows: props.rows, nativeButtons, listProps: list.props, active: props.activeId ?? props.rows[0]?.id, onSelect: props.onSelect }));
-              }) : undefined;
-              const reason = matched ? '' : hasPortal
-                ? 'Could not identify navigation list in native settings panel'
-                : 'Native settings panel did not return a supported portal';
+                const { children: _nativeChildren, ...listProps } = node.props;
+                return h(Navigation, { key: node.key, rows: props.rows, nativeButtons, listProps, active: props.activeId ?? props.rows[0]?.id, onSelect: props.onSelect });
+              });
+              const reason = matched ? '' : 'Could not identify navigation list in native settings panel';
               React.useLayoutEffect(() => {
                 attachment.report({ phase: matched ? 'ready' : 'unsupported', reason });
               }, [matched, reason]);
-              return matched ? ReactDOM.createPortal(children, portal.containerInfo, portal.key) : portal;
+              if (!matched) return tree;
+              return portal ? ReactDOM.createPortal(children, portal.containerInfo, portal.key) : children;
             }
             panels.set(OriginalPanel, AdaptedPanel);
             return AdaptedPanel;

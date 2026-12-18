@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots';
-import { observeSettingsOwner, decorateSettingsEntry, createAttachmentStatus, matchNavigationButtons } from '../src/attachment.js';
+import { observeSettingsOwner, decorateSettingsEntry, createAttachmentStatus, isSettingsShellOwner, matchNavigationButtons } from '../src/attachment.js';
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const spec = kind => ({ kind, scope: 'root' });
 function fixture() {
@@ -100,6 +100,43 @@ test('passive invalidation seat avoids priorities already occupied by another ex
   const handle = f.attach(entry, () => {});
   assert.deepEqual(f.slots.entries('sidebar.settings').map(value => value.options.priority ?? 0), [0, 1, 2]);
   handle.dispose(); stopOther();
+});
+test('rc.3 settings shell is recognized without the settings.section declaration it no longer owns', async () => {
+  const slots = new SlotCore();
+  slots.register({ name: 'root', children: { 'sidebar.settings': spec('single') } }, () => null);
+  // rc.3: settings.section moved to the settings.section.view factory; the shell
+  // entry declares only chrome seats on sidebar.settings.
+  function SettingsRoot() { return null; }
+  slots.register({ name: 'sidebar.settings', store: { create() {} }, inject: () => ({}), locale: 'settings',
+    children: { 'settings.launcher': spec('single'), 'settings.notice': spec('single'), 'settings.trigger': spec('single'),
+      'settings.header': spec('single'), 'settings.action': spec('list'), 'settings.close': spec('single'),
+      'settings.section.icon': spec('list'), 'settings.onboarding': spec('list') } }, SettingsRoot);
+  const entry = slots.entries('sidebar.settings')[0];
+  assert.equal(entry.children['settings.section'], undefined);
+  assert.equal(isSettingsShellOwner(entry), true);
+  assert.equal(slots.spec('settings.section'), undefined, 'the shell no longer declares the section list');
+  const attached = [];
+  const off = observeSettingsOwner(slots, (owner, mark) => {
+    const handle = decorateSettingsEntry(slots, owner, () => function Adapted() { return null; }, mark);
+    attached.push(handle); return handle;
+  }, () => {});
+  await tick();
+  assert.equal(attached.length, 1, 'rc.3 shell owner must be decorated');
+  assert.notEqual(entry.component, SettingsRoot);
+  assert.equal(slots.entriesOfSlot('sidebar.settings')[0], entry, 'owner remains the rendering winner');
+  off();
+  assert.equal(entry.component, SettingsRoot, 'disposal restores the native rc.3 shell');
+});
+test('settings shell detection requires every owner capability and at least one declared seat', () => {
+  const complete = { store: { create() {} }, inject: () => ({}), component() {}, children: { 'settings.launcher': spec('single') } };
+  assert.equal(isSettingsShellOwner(complete), true);
+  assert.equal(isSettingsShellOwner({ ...complete, children: { 'settings.section': spec('list') } }), true);
+  for (const missing of ['store', 'inject', 'component', 'children']) {
+    const entry = { ...complete }; delete entry[missing];
+    assert.equal(isSettingsShellOwner(entry), false, `missing ${missing} must not identify an owner`);
+  }
+  assert.equal(isSettingsShellOwner({ ...complete, children: {} }), false);
+  assert.equal(isSettingsShellOwner({ ...complete, children: { unrelated: spec('single') } }), false);
 });
 test('attachment status uses stable snapshots and only notifies on changes', () => {
   const status = createAttachmentStatus(); let calls = 0; const off = status.subscribe(() => calls++);

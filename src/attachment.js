@@ -1,10 +1,28 @@
 const SETTINGS_SLOT = 'sidebar.settings';
 
 /**
- * The rc.1 shell owns its child declarations even while shadowed. Registering a
- * second root with `children: owner.children` is invalid (settings.launcher is
- * already declared). There is no navigation slot in rc.1.
+ * Whether a ledger entry is the native settings shell owner.
  *
+ * rc.1/rc.2 declared the `settings.section` list on the `sidebar.settings`
+ * entry itself. rc.3 moved section ownership to the `settings.section.view`
+ * factory, so the shell entry now declares only its own chrome seats
+ * (launcher, notice, trigger, header, action, close, section icon,
+ * onboarding). The delegate authorization face is the stable marker: the
+ * owner always carries a store, an inject face, a component and at least one
+ * declared settings seat. Other contributors never have all four.
+ */
+export function isSettingsShellOwner(entry) {
+  if (!entry || entry.store == null
+    || typeof entry.inject !== 'function' || typeof entry.component !== 'function') return false;
+  const children = entry.children;
+  if (!children || typeof children !== 'object') return false;
+  return Boolean(children['settings.section'] || children['settings.launcher']
+    || children['settings.notice'] || children['settings.header']
+    || children['settings.action'] || children['settings.close']
+    || children['settings.section.icon'] || children['settings.onboarding']);
+}
+
+/**
  * Keep this narrow, version-specific decoration on the ORIGINAL entry: its
  * renderer still supplies its own authorized renderSlot, locale, store and
  * inject face. A lower-priority, childless seat only invalidates the outlet;
@@ -75,12 +93,10 @@ export function observeSettingsOwner(slots, attach, report) {
       rejectedReason = 'Settings component changed by another plugin; organizer adapter disabled for this owner';
     }
     detach();
-    const native = entries.find(entry => !ownComponents.has(entry.component)
-      && entry.children?.['settings.section'] && entry.store
-      && typeof entry.inject === 'function' && typeof entry.component === 'function');
+    const native = entries.find(entry => !ownComponents.has(entry.component) && isSettingsShellOwner(entry));
     if (!native) {
       publish(entries.length ? 'unsupported' : 'waiting',
-        entries.length ? 'No settings owner with section declarations, component, store and inject face' : '');
+        entries.length ? 'No settings owner with chrome declarations, component, store and inject face' : '');
       return;
     }
     if (native === rejectedOwner) {

@@ -13,7 +13,7 @@ const artifact = await readFile(new URL('../lib/client.js', import.meta.url), 'u
 
 // Run the DELIVERED artifact, not a copied Navigation function. The real rc.1
 // ledger enforces ownership/election; the small portal face models SettingsPanel.
-async function fixture({ layout = empty(), writable = true, nativeFirst = true, unsupportedPanel = false, axis = 'y', initialLocale = null, withAction = false,
+async function fixture({ layout = empty(), writable = true, nativeFirst = true, unsupportedPanel = false, legacyShell = false, axis = 'y', initialLocale = null, withAction = false,
   rows = [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }] } = {}) {
   const slots = new SlotCore(); const disposers = []; const writes = []; const selections = []; const portals = [];
   const dialogHost = { offsetWidth: 800, offsetHeight: 700, getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 700, right: 800, bottom: 700 }) };
@@ -42,28 +42,49 @@ async function fixture({ layout = empty(), writable = true, nativeFirst = true, 
   slots.register({ name: 'root', children: { 'sidebar.settings': spec('single') } }, () => null);
   let entry; let original;
   function addNative() {
+    // rc.3 settings shell: the ROOT portals the panel and the panel returns a
+    // plain element. The nav owns a scroll container `div.navList` around the
+    // row buttons. The shell entry no longer declares `settings.section`; that
+    // list moved to the `settings.section.view` factory it registers.
+    // `legacyShell` keeps the rc.1/rc.2 shape: the panel itself returns the
+    // portal and the shell declares the section list directly.
     function Panel(props) {
       React.useId(); // native hooks must run in a stable component boundary
+      const [openedOn] = React.useState(() => props.rows[0]?.id);
+      React.useRef(null);
+      const active = props.activeId ?? openedOn;
       const children = h('div', { role: 'dialog' },
-        h('nav', null, h('div', { className: 'native-list' }, props.rows.map(row => h('button', {
-          key: row.id, type: 'button', className: row.id === props.activeId ? 'native-active' : 'native-button',
-          'aria-current': row.id === props.activeId ? 'true' : undefined,
+        h('div', { className: 'native-title' }, props.renderSlot('settings.header', {})),
+        h('nav', { className: 'native-nav' }, h('div', { className: 'native-list' }, props.rows.map(row => h('button', {
+          key: unsupportedPanel ? 'row-' + row.id : row.id, type: 'button',
+          className: row.id === active ? 'native-active' : 'native-button',
+          'aria-current': row.id === active ? 'true' : undefined,
           onClick: () => props.onSelect(row.id),
-        }, h('span', null, 'icon'), h('span', null, row.label))))),
+        }, h('span', { className: 'native-icon' }, 'icon'), h('span', { className: 'native-label' }, row.label))))),
+        h('div', { className: 'native-actions' }, props.renderSlot('settings.action', {})),
         h('button', { 'data-native-close': true, onClick: props.onClose }, 'Close'),
-        props.renderSlot('settings.section', {}, { only: props.activeId }));
-      const element = h(React.Fragment, null, children);
-      return unsupportedPanel ? element : { ...element, containerInfo: document, children };
+        active !== undefined && props.renderFactorySlot('settings.section.view', { id: active, close: props.onClose }));
+      return legacyShell ? { ...children, containerInfo: document, children } : children;
     }
     original = function NativeRoot(props) {
-      const open = props.useStore(value => value.open);
+      const Portal = props.useDocumentPortal();
+      const { open, activeId } = props.useStore(value => value);
+      const rows = props.useSections(value => value);
+      props.useShortcuts(value => value);
       React.useState(0);
-      return h(React.Fragment, null, h('button', { 'data-native-trigger': true }, 'Settings'), open && h(Panel, {
-        rows: props.rows, activeId: 'a', onSelect: props.onSelect, onClose: props.onClose, renderSlot: props.renderSlot,
-      }));
+      const panel = h(Panel, {
+        rows, activeId, onSelect: props.onSelect, onClose: props.onClose,
+        renderSlot: props.renderSlot, renderFactorySlot: props.renderFactorySlot,
+      });
+      return h(React.Fragment, null,
+        h('div', { className: 'native-notice' }, props.renderSlot('settings.notice', {})),
+        h('div', { className: 'native-trigger' }, props.renderSlot('settings.launcher', {}, { fallback: h('button', { 'data-native-trigger': true }, 'Settings') })),
+        open && (legacyShell ? panel : h(Portal, null, panel)));
     };
     slots.register({ name: 'sidebar.settings', store: { create() {} }, inject: () => ({}), locale: 'settings',
-      children: { 'settings.launcher': spec('single'), 'settings.section': spec('list'), 'settings.action': spec('list') } }, original);
+      children: legacyShell
+        ? { 'settings.launcher': spec('single'), 'settings.section': spec('list'), 'settings.action': spec('list') }
+        : { 'settings.launcher': spec('single'), 'settings.notice': spec('single'), 'settings.trigger': spec('single'), 'settings.header': spec('single'), 'settings.action': spec('list'), 'settings.close': spec('single'), 'settings.section.icon': spec('list'), 'settings.onboarding': spec('list') } }, original);
     entry = slots.entries('sidebar.settings').find(value => value.component === original);
   }
   if (nativeFirst) addNative();
@@ -97,8 +118,25 @@ async function fixture({ layout = empty(), writable = true, nativeFirst = true, 
     throw new Error('Unexpected client import: ' + name);
   }); } }, addEventListener(type, fn) { const set = windowListeners.get(type) || new Set(); set.add(fn); windowListeners.set(type, set); }, removeEventListener(type, fn) { windowListeners.get(type)?.delete(fn); } }, ResizeObserver: ResizeObserverMock, document, getComputedStyle: () => ({ display: 'flex', flexDirection: axis === 'x' ? 'row' : 'column' }), queueMicrotask, console });
   plugin.apply(ctx); if (!nativeFirst) addNative(); await tick();
-  const props = { rows, useStore: selector => selector({ open: true }),
-    onSelect: id => selections.push(id), onClose: () => selections.push('close'), renderSlot: key => h('section', { 'data-native-section': key }, 'Native content') };
+  const Portal = ({ children }) => h(React.Fragment, null, children);
+  const renderSlot = (key, _args, options) => key === 'settings.section.view'
+    ? h('section', { 'data-native-section': key }, 'Native content')
+    : (options?.fallback ?? h('span', { 'data-native-slot': key }));
+  const props = {
+    rows, wide: true, t: key => key,
+    actions: { open() {}, close() {}, select: id => selections.push(id) },
+    useStore: selector => selector({ open: true, activeId: 'a' }),
+    useSections: selector => selector(props.rows),
+    useOnboardingSteps: selector => selector([]),
+    useSessions: selector => selector({}),
+    useConnectionState: selector => selector('connected'),
+    useDesktopUpdate: selector => selector({}),
+    useShortcuts: selector => selector([]),
+    useDocumentPortal: () => Portal,
+    openDesktopUpdate() {}, reconnect() {},
+    onSelect: id => selections.push(id), onClose: () => selections.push('close'),
+    renderSlot, renderFactorySlot: renderSlot,
+  };
   const RegisteredAction = slots.entries('settings.action').find(node => node.options.id === 'settings-sidebar-organizer')?.component;
   const renderTree = () => h(React.Fragment, null, h(entry.component, { ...props }), withAction && h(RegisteredAction));
   let renderer;
@@ -451,6 +489,24 @@ test('read-only collapsed groups still expand locally and native settings remain
   await f.dispose();
 });
 
+test('rc.3 shell keeps the native nav container and adapts the nested row list in place', async () => {
+  const f = await fixture();
+  const nav = f.renderer.root.findByType('nav');
+  assert.equal(nav.props.className, 'native-nav', 'the shell nav element and its layout class stay intact');
+  const list = nav.findByProps({ className: 'native-list dso-list' });
+  assert.ok(list, 'the rc.3 scroll container becomes the organizer list');
+  assert.ok(nav.findByProps({ 'data-organizer-id': 'a' }));
+  assert.equal(f.portals.length, 0, 'the shell-owned portal is not replaced or wrapped again');
+  await f.dispose();
+});
+test('legacy shell whose panel returns its own portal is still adapted', async () => {
+  const f = await fixture({ legacyShell: true });
+  assert.equal(navButton(f, 'a').props.draggable, true);
+  assert.equal(f.portals.length, 1);
+  await act(async () => navButton(f, 'b').props.onClick(event()));
+  assert.deepEqual(f.selections, ['b']);
+  await f.dispose();
+});
 test('unsupported native panel structure keeps native navigation and content intact', async () => {
   const f = await fixture({ unsupportedPanel: true });
   assert.equal(navButton(f, 'a'), undefined);
